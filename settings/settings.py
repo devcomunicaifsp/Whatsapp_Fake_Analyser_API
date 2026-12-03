@@ -17,3 +17,13 @@ class Settings(BaseSettings):
     GEMINI_MODELS: str = "gemini-3.6-flash,gemini-flash-latest,gemini-3.5-flash-lite"
     # Geração da consulta de busca: tarefa simples, começa pelo modelo mais rápido
     GEMINI_QUERY_MODELS: str = "gemini-3.5-flash-lite,gemini-flash-latest"
+    # Leitura da notícia nas imagens: modelos com visão (o 3.5 Flash-Lite lê imagem no plano grátis)
+    GEMINI_VISION_MODELS: str = "gemini-3.5-flash-lite,gemini-flash-latest"
+
+    # Groq (plano grátis): reserva do Gemini, ou o primeiro a ser chamado com GROQ_FIRST=true
+    GROQ_API_KEY: str
+    GROQ_MODELS: str = "openai/gpt-oss-120b,qwen/qwen3.8-27b"
+    GROQ_QUERY_MODELS: str = "qwen/qwen3.8-27b,openai/gpt-oss-20b"
+    # Só modelos de visão; os gpt-oss não leem imagens
+    GROQ_VISION_MODELS: str = "qwen/qwen3.8-27b"
+    GROQ_FIRST: bool = False
