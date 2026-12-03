@@ -37,19 +37,38 @@ def fake_gemini(monkeypatch, **kwargs) -> FakeModels:
     return models
 
 
+class FakeGroq:
+    # Substitui generate_groq; por padrão falha (None), como se a Groq estivesse fora
+    def __init__(self, result=None):
+        self.result = result
+        self.calls = []
+
+    async def __call__(self, models, contents, system_instruction, timeout_ms, task, client):
+        self.calls.append({"models": models, "contents": contents, "timeout_ms": timeout_ms, "task": task})
+        return self.result
+
+
+@pytest.fixture(autouse=True)
+def groq(monkeypatch) -> FakeGroq:
+    fake = FakeGroq()
+    monkeypatch.setattr(genai, "generate_groq", fake)
+    monkeypatch.setattr(genai, "GROQ_FIRST", False)
+    return fake
+
+
 # ---------- text_analisys ----------
 
 async def test_retorna_o_texto_da_analise(monkeypatch):
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text="É falsa."))
 
-    assert await genai.text_analisys("notícia", RESULTS) == "É falsa."
+    assert await genai.text_analisys("notícia", RESULTS, None) == "É falsa."
     assert "<noticia>\nnotícia\n</noticia>" in models.calls[0]["contents"]
 
 
 async def test_conteudo_inclui_data_de_hoje_e_resultados_numerados(monkeypatch):
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"))
 
-    await genai.text_analisys("Vacina causa autismo", RESULTS)
+    await genai.text_analisys("Vacina causa autismo", RESULTS, None)
     contents = models.calls[0]["contents"]
 
     assert contents.startswith("Data de hoje: ")
@@ -63,7 +82,7 @@ async def test_conteudo_inclui_data_de_hoje_e_resultados_numerados(monkeypatch):
 async def test_sem_resultados_avisa_o_modelo(monkeypatch):
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"))
 
-    await genai.text_analisys("notícia", [])
+    await genai.text_analisys("notícia", [], None)
 
     assert "Nenhum resultado disponível" in models.calls[0]["contents"]
 
@@ -71,14 +90,14 @@ async def test_sem_resultados_avisa_o_modelo(monkeypatch):
 async def test_falha_retorna_none_sem_vazar_o_erro(monkeypatch):
     fake_gemini(monkeypatch, error=RuntimeError("chave inválida"))
 
-    assert await genai.text_analisys("notícia", RESULTS) is None
+    assert await genai.text_analisys("notícia", RESULTS, None) is None
 
 
 @pytest.mark.parametrize("text", [None, "", "   "])
 async def test_resposta_sem_texto_retorna_none(monkeypatch, text):
     fake_gemini(monkeypatch, result=SimpleNamespace(text=text))
 
-    assert await genai.text_analisys("notícia", RESULTS) is None
+    assert await genai.text_analisys("notícia", RESULTS, None) is None
 
 
 async def test_modelo_sobrecarregado_passa_para_o_proximo(monkeypatch):
@@ -88,7 +107,7 @@ async def test_modelo_sobrecarregado_passa_para_o_proximo(monkeypatch):
         "reserva": SimpleNamespace(text="*Veredito:* ❌ Falsa"),
     })
 
-    assert await genai.text_analisys("notícia", RESULTS) == "*Veredito:* ❌ Falsa"
+    assert await genai.text_analisys("notícia", RESULTS, None) == "*Veredito:* ❌ Falsa"
     assert [call["model"] for call in models.calls] == ["sobrecarregado", "reserva"]
 
 
@@ -99,14 +118,14 @@ async def test_resposta_vazia_tambem_passa_para_o_proximo(monkeypatch):
         "reserva": SimpleNamespace(text="ok"),
     })
 
-    assert await genai.text_analisys("notícia", RESULTS) == "ok"
+    assert await genai.text_analisys("notícia", RESULTS, None) == "ok"
 
 
 async def test_primeiro_modelo_ok_nao_chama_os_outros(monkeypatch):
     monkeypatch.setattr(genai, "ANALYSIS_MODELS", ["principal", "reserva"])
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"))
 
-    await genai.text_analisys("notícia", RESULTS)
+    await genai.text_analisys("notícia", RESULTS, None)
 
     assert [call["model"] for call in models.calls] == ["principal"]
 
@@ -115,18 +134,73 @@ async def test_todos_os_modelos_falham_retorna_none(monkeypatch):
     monkeypatch.setattr(genai, "ANALYSIS_MODELS", ["a", "b", "c"])
     models = fake_gemini(monkeypatch, error=RuntimeError("503"))
 
-    assert await genai.text_analisys("notícia", RESULTS) is None
+    assert await genai.text_analisys("notícia", RESULTS, None) is None
     assert len(models.calls) == 3
 
 
 async def test_cada_chamada_tem_timeout_proprio(monkeypatch):
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"))
 
-    await genai.text_analisys("notícia", RESULTS)
-    await genai.search_query("notícia")
+    await genai.text_analisys("notícia", RESULTS, None)
+    await genai.search_query("notícia", None)
 
     assert models.calls[0]["config"].http_options.timeout == genai.ANALYSIS_TIMEOUT_MS
     assert models.calls[1]["config"].http_options.timeout == genai.QUERY_TIMEOUT_MS
+
+
+
+# ---------- Gemini + Groq ----------
+
+async def test_gemini_ok_nao_chama_a_groq(monkeypatch, groq):
+    fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"))
+
+    assert await genai.text_analisys("notícia", RESULTS, None) == "ok"
+    assert groq.calls == []
+
+
+async def test_todos_os_gemini_falham_usa_a_groq(monkeypatch, groq):
+    monkeypatch.setattr(genai, "ANALYSIS_MODELS", ["a", "b"])
+    models = fake_gemini(monkeypatch, error=RuntimeError("503"))
+    groq.result = "*Veredito:* ❌ Falsa"
+
+    assert await genai.text_analisys("notícia", RESULTS, None) == "*Veredito:* ❌ Falsa"
+    assert len(models.calls) == 2
+    assert groq.calls[0]["models"] == genai.GROQ_ANALYSIS_MODELS
+    assert groq.calls[0]["contents"] == models.calls[0]["contents"]
+    assert groq.calls[0]["timeout_ms"] == genai.ANALYSIS_TIMEOUT_MS
+
+
+async def test_groq_first_chama_a_groq_antes_do_gemini(monkeypatch, groq):
+    monkeypatch.setattr(genai, "GROQ_FIRST", True)
+    models = fake_gemini(monkeypatch, result=SimpleNamespace(text="gemini"))
+    groq.result = "groq"
+
+    assert await genai.text_analisys("notícia", RESULTS, None) == "groq"
+    assert models.calls == []
+
+
+async def test_groq_first_com_groq_fora_usa_o_gemini(monkeypatch, groq):
+    monkeypatch.setattr(genai, "GROQ_FIRST", True)
+    fake_gemini(monkeypatch, result=SimpleNamespace(text="gemini"))
+
+    assert await genai.text_analisys("notícia", RESULTS, None) == "gemini"
+    assert len(groq.calls) == 1
+
+
+async def test_gemini_e_groq_falham_retorna_none(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+
+    assert await genai.text_analisys("notícia", RESULTS, None) is None
+    assert len(groq.calls) == 1
+
+
+async def test_consulta_usa_os_modelos_de_consulta_da_groq(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+    groq.result = "vacina autismo"
+
+    assert await genai.search_query("notícia", None) == "vacina autismo"
+    assert groq.calls[0]["models"] == genai.GROQ_QUERY_MODELS
+    assert groq.calls[0]["timeout_ms"] == genai.QUERY_TIMEOUT_MS
 
 
 # ---------- search_query ----------
@@ -134,21 +208,21 @@ async def test_cada_chamada_tem_timeout_proprio(monkeypatch):
 async def test_consulta_usa_primeira_linha_sem_aspas(monkeypatch):
     models = fake_gemini(monkeypatch, result=SimpleNamespace(text='"vacina autismo Anvisa"\nexplicação'))
 
-    assert await genai.search_query("URGENTE!!! vacina causa autismo") == "vacina autismo Anvisa"
+    assert await genai.search_query("URGENTE!!! vacina causa autismo", None) == "vacina autismo Anvisa"
     assert models.calls[0]["contents"] == "URGENTE!!! vacina causa autismo"
 
 
 async def test_consulta_falha_retorna_none(monkeypatch):
     fake_gemini(monkeypatch, error=RuntimeError("timeout"))
 
-    assert await genai.search_query("notícia") is None
+    assert await genai.search_query("notícia", None) is None
 
 
 @pytest.mark.parametrize("text", [None, "", "   "])
 async def test_consulta_vazia_retorna_none(monkeypatch, text):
     fake_gemini(monkeypatch, result=SimpleNamespace(text=text))
 
-    assert await genai.search_query("notícia") is None
+    assert await genai.search_query("notícia", None) is None
 
 
 def test_prompts_existem():

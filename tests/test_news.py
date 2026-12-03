@@ -20,7 +20,7 @@ class Pipeline:
         monkeypatch.setattr(news, "search_web", self.search_web)
         monkeypatch.setattr(news, "text_analisys", self.text_analisys)
 
-    async def search_query(self, notice):
+    async def search_query(self, notice, client):
         self.calls.append(("search_query", notice))
         return self.query
 
@@ -28,7 +28,7 @@ class Pipeline:
         self.calls.append(("search_web", query))
         return self.results
 
-    async def text_analisys(self, notice, results):
+    async def text_analisys(self, notice, results, client):
         self.calls.append(("text_analisys", notice, results))
         return self.analysis
 

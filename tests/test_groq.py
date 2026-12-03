@@ -1,0 +1,77 @@
+import json
+
+import httpx
+import pytest
+
+from services.ai import groq
+
+
+pytestmark = pytest.mark.anyio
+
+
+def chat_response(text) -> dict:
+    return {"choices": [{"message": {"role": "assistant", "content": text}}]}
+
+
+# by_model: resposta por modelo ({modelo: (status, corpo) ou exceção}); guarda os requests enviados
+def fake_client(by_model: dict) -> tuple[httpx.AsyncClient, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        outcome = by_model[json.loads(request.content)["model"]]
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, body = outcome
+        return httpx.Response(status, json=body)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), requests
+
+
+async def generate(client, models=("principal",)):
+    return await groq.generate_groq(list(models), "a notícia", "o prompt", 20_000, "análise", client)
+
+
+async def test_envia_o_request_no_formato_da_openai():
+    client, requests = fake_client({"principal": (200, chat_response("ok"))})
+
+    assert await generate(client) == "ok"
+
+    request = requests[0]
+    assert str(request.url) == groq.GROQ_CHAT_URL
+    assert request.headers["Authorization"] == "Bearer test-groq-key"
+    assert json.loads(request.content) == {
+        "model": "principal",
+        "messages": [
+            {"role": "system", "content": "o prompt"},
+            {"role": "user", "content": "a notícia"},
+        ],
+    }
+
+
+@pytest.mark.parametrize("outcome", [
+    (429, {"error": {"message": "Rate limit reached"}}),
+    (503, {"error": {"message": "Service unavailable"}}),
+    httpx.ReadTimeout("timeout"),
+    (200, chat_response(None)),
+    (200, chat_response("   ")),
+    (200, {"inesperado": True}),
+])
+async def test_falha_ou_resposta_vazia_passa_para_o_proximo(outcome):
+    client, requests = fake_client({"falho": outcome, "reserva": (200, chat_response("ok"))})
+
+    assert await generate(client, ["falho", "reserva"]) == "ok"
+    assert len(requests) == 2
+
+
+async def test_todos_falham_retorna_none():
+    client, requests = fake_client({"a": (500, {}), "b": (429, {})})
+
+    assert await generate(client, ["a", "b"]) is None
+    assert len(requests) == 2
+
+
+async def test_remove_o_bloco_de_raciocinio():
+    client, _ = fake_client({"principal": (200, chat_response("<think>\nhmm\n</think>\n*Veredito:* ❌ Falsa"))})
+
+    assert await generate(client) == "*Veredito:* ❌ Falsa"

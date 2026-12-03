@@ -62,18 +62,29 @@ BRAVE_SEARCH_API_KEY=<sua chave da Brave>
 # (503) ou demorar mais de 20 s, a API tenta o próximo da lista.
 # GEMINI_MODELS=gemini-3.6-flash,gemini-flash-latest,gemini-3.5-flash-lite
 # GEMINI_QUERY_MODELS=gemini-3.5-flash-lite,gemini-flash-latest
+
+# Chave da Groq (plano grátis), em https://console.groq.com/keys. Reserva do Gemini:
+# se todos os modelos de um provedor falharem, a API tenta os do outro.
+GROQ_API_KEY=<sua chave da Groq>
+
+# Opcional: true chama a Groq antes do Gemini (padrão: false, Gemini primeiro)
+# GROQ_FIRST=true
+# GROQ_MODELS=openai/gpt-oss-120b,qwen/qwen3.8-27b
+# GROQ_QUERY_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-20b
 ```
 
 Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `http://localhost:8080` nas duas primeiras variáveis.
 
 ### Como a notícia é analisada
 
-1. O Gemini transforma a mensagem do usuário numa consulta curta de busca (`prompts/search_query.json`). Se falhar, usa as primeiras palavras da notícia.
+1. A IA transforma a mensagem do usuário numa consulta curta de busca (`prompts/search_query.json`). Se falhar, usa as primeiras palavras da notícia.
 2. A Brave Search (`web/search`, Brasil, pt-br) devolve até 8 resultados atuais (`services/search/brave.py`).
-3. O Gemini recebe a data de hoje, a notícia e os resultados numerados, e dá o veredito citando as fontes com `[n]` (`prompts/prompt.json`).
+3. A IA recebe a data de hoje, a notícia e os resultados numerados, e dá o veredito citando as fontes com `[n]` (`prompts/prompt.json`).
 4. A API anexa os links das fontes citadas, tirados dos resultados reais da Brave (`services/analysis/news.py`).
 
-Se a Brave falhar, a análise continua só com o Gemini, sem a lista de fontes.
+"A IA" é o Gemini ou a Groq (`services/ai/genai.py` e `services/ai/groq.py`). A API tenta os modelos de um provedor e, se todos falharem, os do outro; a ordem vem do `GROQ_FIRST`. O log mostra quanto tempo cada tentativa levou.
+
+Se a Brave falhar, a análise continua só com a IA, sem a lista de fontes.
 
 ## 3. Subir
 

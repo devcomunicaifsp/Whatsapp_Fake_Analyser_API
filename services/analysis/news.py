@@ -15,15 +15,16 @@ MAX_SOURCES = 5
 CITATION_RE = re.compile(r"\[(\d{1,2})\]")
 
 
-# Fluxo da análise: consulta curta (Gemini) → busca (Brave) → veredito (Gemini) + links.
+# Fluxo da análise: consulta curta (IA) → busca (Brave) → veredito (IA) + links.
+# IA = Gemini e Groq, um como reserva do outro (ver services/ai/genai.py).
 # Retorna None só quando a análise em si falha; a falha da busca não impede a resposta.
 async def analyse_news(notice: str, client: AsyncClient) -> str | None:
-    query = await search_query(notice) or fallback_query(notice)
+    query = await search_query(notice, client) or fallback_query(notice)
     logger.info("Consulta de busca: %s", query)
 
     results = await search_web(query, client)
 
-    analysis = await text_analisys(notice, results)
+    analysis = await text_analisys(notice, results, client)
     if analysis is None:
         return None
 
