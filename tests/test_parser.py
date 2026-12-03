@@ -58,6 +58,7 @@ def test_mensagem_temporaria_e_desembrulhada():
 
 def test_imagem_com_legenda_e_base64():
     parsed = parse_message({
+        "key": {"id": "ABC123"},
         "message": {
             "imageMessage": {"caption": "Essa foto é real?", "mimetype": "image/jpeg"},
             "base64": "aGVsbG8=",
@@ -66,6 +67,28 @@ def test_imagem_com_legenda_e_base64():
 
     assert parsed.type is MessageType.IMAGE
     assert parsed.caption == "Essa foto é real?"
+    assert parsed.base64 == "aGVsbG8="
+    assert parsed.mimetype == "image/jpeg"
+    assert parsed.message_id == "ABC123"
+
+
+def test_imagem_sem_base64_guarda_o_id_para_baixar_depois():
+    parsed = parse_message({"key": {"id": "XYZ"}, "message": {"imageMessage": {}}})
+
+    assert parsed.type is MessageType.IMAGE
+    assert parsed.base64 is None
+    assert parsed.message_id == "XYZ"
+
+
+def test_imagem_de_visualizacao_unica_e_desembrulhada():
+    parsed = parse_message({
+        "message": {
+            "viewOnceMessageV2": {"message": {"imageMessage": {"mimetype": "image/jpeg"}}},
+            "base64": "aGVsbG8=",
+        }
+    })
+
+    assert parsed.type is MessageType.IMAGE
     assert parsed.base64 == "aGVsbG8="
 
 

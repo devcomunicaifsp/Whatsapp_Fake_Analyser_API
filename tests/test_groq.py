@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from services.ai import groq
+from services.ai.image import ImageInput
 
 
 pytestmark = pytest.mark.anyio
@@ -47,6 +48,22 @@ async def test_envia_o_request_no_formato_da_openai():
             {"role": "user", "content": "a notícia"},
         ],
     }
+
+
+async def test_com_imagem_envia_texto_e_data_url():
+    client, requests = fake_client({"visao": (200, chat_response("texto da imagem"))})
+    image = ImageInput(data=b"hello", mime_type="image/png")
+
+    result = await groq.generate_groq(["visao"], "a legenda", "o prompt", 25_000, "leitura", client, image=image)
+
+    assert result == "texto da imagem"
+    assert json.loads(requests[0].content)["messages"] == [
+        {"role": "system", "content": "o prompt"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "a legenda"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}},
+        ]},
+    ]
 
 
 @pytest.mark.parametrize("outcome", [

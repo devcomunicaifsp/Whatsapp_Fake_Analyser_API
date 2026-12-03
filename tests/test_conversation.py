@@ -4,6 +4,8 @@ from services.conversation.state import ConversationState, MemoryConversationSto
 
 from services.evolution.messages import get_template
 
+from services.analysis.news import ImageTooLargeError, NoNewsInImageError
+
 from services.handlers import conversation
 
 from services.handlers.parser import MessageType, ParsedMessage
@@ -54,6 +56,43 @@ def gemini(monkeypatch):
     return fake
 
 
+class FakeImageAnalysis:
+    def __init__(self):
+        self.result: str | None = "*Veredito:* ❌ Falsa"
+        self.error: Exception | None = None
+        self.calls: list[tuple] = []
+
+    async def __call__(self, image, caption, client) -> str | None:
+        self.calls.append((image, caption))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+@pytest.fixture
+def image_ai(monkeypatch):
+    fake = FakeImageAnalysis()
+    monkeypatch.setattr(conversation, "analyse_image", fake)
+    return fake
+
+
+class FakeEvolutionMedia:
+    def __init__(self):
+        self.result: dict | None = {"base64": "aGVsbG8=", "mimetype": "image/png"}
+        self.calls: list[str] = []
+
+    async def __call__(self, instance_name, message_id, client) -> dict | None:
+        self.calls.append(message_id)
+        return self.result
+
+
+@pytest.fixture
+def evolution_media(monkeypatch):
+    fake = FakeEvolutionMedia()
+    monkeypatch.setattr(conversation, "get_media_base64", fake)
+    return fake
+
+
 @pytest.fixture
 def clock():
     return FakeClock()
@@ -68,7 +107,8 @@ def text(value: str) -> ParsedMessage:
     return ParsedMessage(MessageType.TEXT, text=value)
 
 
-IMAGE = ParsedMessage(MessageType.IMAGE, caption="foto", base64="aGVsbG8=")
+IMAGE = ParsedMessage(MessageType.IMAGE, caption="foto", base64="aGVsbG8=", mimetype="image/jpeg", message_id="ID1")
+IMAGE_WITHOUT_BASE64 = ParsedMessage(MessageType.IMAGE, caption=None, message_id="ID2")
 AUDIO = ParsedMessage(MessageType.UNSUPPORTED)
 IGNORED = ParsedMessage(MessageType.IGNORED)
 
@@ -113,21 +153,12 @@ async def test_ocioso_midia_envia_saudacao_e_menu(store, sent, gemini, parsed):
 async def test_ocioso_opcao_1_pede_noticia_e_aguarda(store, sent, gemini, option):
     await receive(store, text(option.strip()))
 
-    assert sent == [get_template("request_text")]
+    assert sent == [get_template("request_news")]
     assert awaiting(store)
 
 
-async def test_ocioso_opcao_2_avisa_em_desenvolvimento_e_reenvia_menu(store, sent, gemini):
+async def test_ocioso_opcao_2_explica_e_mostra_menu(store, sent, gemini):
     await receive(store, text("2"))
-
-    assert len(sent) == 1
-    assert get_template("image_in_development") in sent[0]
-    assert MENU in sent[0]
-    assert not awaiting(store)
-
-
-async def test_ocioso_opcao_3_explica_e_mostra_menu(store, sent, gemini):
-    await receive(store, text("3"))
 
     assert len(sent) == 1
     assert get_template("how_it_works") in sent[0]
@@ -135,7 +166,7 @@ async def test_ocioso_opcao_3_explica_e_mostra_menu(store, sent, gemini):
     assert not awaiting(store)
 
 
-@pytest.mark.parametrize("value", ["0", "menu", "4", "1 - Analisar texto"])
+@pytest.mark.parametrize("value", ["0", "menu", "3", "1 - Analisar notícia"])
 async def test_ocioso_outros_textos_mostram_saudacao_e_menu(store, sent, gemini, value):
     await receive(store, text(value))
 
@@ -206,13 +237,82 @@ async def test_aguardando_0_ou_menu_cancela_e_mostra_menu(store, sent, gemini, v
     assert not awaiting(store)
 
 
-async def test_aguardando_imagem_avisa_e_continua_aguardando(store, sent, gemini):
+async def test_aguardando_imagem_e_analisada_e_volta_a_ocioso(store, sent, image_ai, evolution_media):
     store.set_awaiting(JID)
 
     await receive(store, IMAGE)
 
-    assert sent == [get_template("image_not_supported")]
-    assert gemini.calls == []
+    image, caption = image_ai.calls[0]
+    assert image.data == b"hello"
+    assert image.mime_type == "image/jpeg"
+    assert caption == "foto"
+    assert evolution_media.calls == []
+    assert sent == [
+        get_template("image_analysis_message"),
+        "*Veredito:* ❌ Falsa",
+        get_template("analysis_done"),
+    ]
+    assert not awaiting(store)
+
+
+async def test_aguardando_imagem_sem_base64_baixa_da_evolution(store, sent, image_ai, evolution_media):
+    store.set_awaiting(JID)
+
+    await receive(store, IMAGE_WITHOUT_BASE64)
+
+    assert evolution_media.calls == ["ID2"]
+    image, _ = image_ai.calls[0]
+    assert image.data == b"hello"
+    assert image.mime_type == "image/png"
+    assert not awaiting(store)
+
+
+async def test_aguardando_imagem_que_a_evolution_nao_entrega_avisa(store, sent, image_ai, evolution_media):
+    store.set_awaiting(JID)
+    evolution_media.result = None
+
+    await receive(store, IMAGE_WITHOUT_BASE64)
+
+    assert sent == [get_template("image_invalid")]
+    assert image_ai.calls == []
+    assert awaiting(store)
+
+
+async def test_aguardando_imagem_com_base64_invalido_avisa(store, sent, image_ai, evolution_media):
+    store.set_awaiting(JID)
+
+    await receive(store, ParsedMessage(MessageType.IMAGE, base64="não é base64!"))
+
+    assert sent == [get_template("image_invalid")]
+    assert image_ai.calls == []
+    assert awaiting(store)
+
+
+@pytest.mark.parametrize("error, template", [
+    (NoNewsInImageError(), "image_no_news"),
+    (ImageTooLargeError(), "image_too_large"),
+])
+async def test_aguardando_imagem_recusada_avisa_e_continua_aguardando(
+    store, sent, image_ai, evolution_media, error, template,
+):
+    store.set_awaiting(JID)
+    image_ai.error = error
+
+    await receive(store, IMAGE)
+
+    assert sent == [get_template("image_analysis_message"), get_template(template)]
+    assert awaiting(store)
+
+
+async def test_aguardando_falha_da_ia_na_imagem_avisa_e_continua_aguardando(
+    store, sent, image_ai, evolution_media,
+):
+    store.set_awaiting(JID)
+    image_ai.result = None
+
+    await receive(store, IMAGE)
+
+    assert sent == [get_template("image_analysis_message"), get_template("analysis_failed")]
     assert awaiting(store)
 
 
@@ -271,7 +371,7 @@ async def test_fluxo_completo_menu_noticia_e_menu_de_novo(store, sent, gemini):
 
     assert gemini.calls == ["Notícia"]
     assert MENU in sent[0]
-    assert sent[1] == get_template("request_text")
+    assert sent[1] == get_template("request_news")
     assert sent[-2] == get_template("analysis_done")
     assert MENU in sent[-1]
     assert not awaiting(store)

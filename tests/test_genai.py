@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.ai import genai
+from services.ai.image import ImageInput
 from services.search.brave import SearchResult
 
 
@@ -43,8 +44,10 @@ class FakeGroq:
         self.result = result
         self.calls = []
 
-    async def __call__(self, models, contents, system_instruction, timeout_ms, task, client):
-        self.calls.append({"models": models, "contents": contents, "timeout_ms": timeout_ms, "task": task})
+    async def __call__(self, models, contents, system_instruction, timeout_ms, task, client, image=None):
+        self.calls.append({
+            "models": models, "contents": contents, "timeout_ms": timeout_ms, "task": task, "image": image,
+        })
         return self.result
 
 
@@ -225,6 +228,80 @@ async def test_consulta_vazia_retorna_none(monkeypatch, text):
     assert await genai.search_query("notícia", None) is None
 
 
+# ---------- image_extraction ----------
+
+IMAGE = ImageInput(data=b"\xff\xd8imagem", mime_type="image/jpeg")
+
+
+async def test_imagem_vai_junto_do_texto_para_o_gemini(monkeypatch):
+    models = fake_gemini(monkeypatch, result=SimpleNamespace(text="  Manchete: vacina causa autismo  "))
+
+    assert await genai.image_extraction(IMAGE, "isso é verdade?", None) == "Manchete: vacina causa autismo"
+
+    call = models.calls[0]
+    image_part, text = call["contents"]
+    assert image_part.inline_data.data == IMAGE.data
+    assert image_part.inline_data.mime_type == "image/jpeg"
+    assert "<legenda>\nisso é verdade?\n</legenda>" in text
+    assert call["model"] == genai.VISION_MODELS[0]
+    assert call["config"].http_options.timeout == genai.IMAGE_TIMEOUT_MS
+    assert call["config"].system_instruction == genai.get_prompt_text("image_extraction")
+
+
+async def test_imagem_sem_legenda_avisa_o_modelo(monkeypatch):
+    models = fake_gemini(monkeypatch, result=SimpleNamespace(text="texto"))
+
+    await genai.image_extraction(IMAGE, "  ", None)
+
+    assert models.calls[0]["contents"][1] == "Imagem enviada pelo usuário, sem legenda."
+
+
+@pytest.mark.parametrize("text", ["SEM_NOTICIA", "sem_noticia.", "  SEM_NOTICIA\n"])
+async def test_imagem_sem_noticia_retorna_o_marcador(monkeypatch, text):
+    fake_gemini(monkeypatch, result=SimpleNamespace(text=text))
+
+    assert await genai.image_extraction(IMAGE, None, None) == genai.NO_NEWS_MARKER
+
+
+async def test_imagem_com_gemini_fora_usa_os_modelos_de_visao_da_groq(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+    groq.result = "texto da imagem"
+
+    assert await genai.image_extraction(IMAGE, None, None) == "texto da imagem"
+    assert groq.calls[0]["models"] == genai.GROQ_VISION_MODELS
+    assert groq.calls[0]["image"] is IMAGE
+    assert groq.calls[0]["timeout_ms"] == genai.IMAGE_TIMEOUT_MS
+
+
+async def test_imagem_comeca_pelo_gemini_mesmo_com_groq_first(monkeypatch, groq):
+    monkeypatch.setattr(genai, "GROQ_FIRST", True)
+    fake_gemini(monkeypatch, result=SimpleNamespace(text="gemini"))
+    groq.result = "groq"
+
+    assert await genai.image_extraction(IMAGE, None, None) == "gemini"
+    assert groq.calls == []
+
+
+async def test_imagem_com_os_dois_provedores_fora_retorna_none(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+
+    assert await genai.image_extraction(IMAGE, None, None) is None
+
+
+async def test_texto_nao_envia_imagem_para_a_groq(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+
+    await genai.text_analisys("notícia", RESULTS, None)
+
+    assert groq.calls[0]["image"] is None
+
+
+def test_modelos_de_visao_da_groq_nao_incluem_gpt_oss():
+    assert genai.GROQ_VISION_MODELS
+    assert not any("gpt-oss" in model for model in genai.GROQ_VISION_MODELS)
+
+
 def test_prompts_existem():
     assert genai.get_prompt_text("prompt")
     assert genai.get_prompt_text("search_query")
+    assert genai.NO_NEWS_MARKER in genai.get_prompt_text("image_extraction")

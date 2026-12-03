@@ -62,6 +62,8 @@ BRAVE_SEARCH_API_KEY=<sua chave da Brave>
 # (503) ou demorar mais de 20 s, a API tenta o próximo da lista.
 # GEMINI_MODELS=gemini-3.6-flash,gemini-flash-latest,gemini-3.5-flash-lite
 # GEMINI_QUERY_MODELS=gemini-3.5-flash-lite,gemini-flash-latest
+# Leitura das imagens (precisam de visão; o 3.5 Flash-Lite lê imagem no plano grátis)
+# GEMINI_VISION_MODELS=gemini-3.5-flash-lite,gemini-flash-latest
 
 # Chave da Groq (plano grátis), em https://console.groq.com/keys. Reserva do Gemini:
 # se todos os modelos de um provedor falharem, a API tenta os do outro.
@@ -71,6 +73,8 @@ GROQ_API_KEY=<sua chave da Groq>
 # GROQ_FIRST=true
 # GROQ_MODELS=openai/gpt-oss-120b,qwen/qwen3.8-27b
 # GROQ_QUERY_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-20b
+# Só modelos de visão (os gpt-oss não leem imagens)
+# GROQ_VISION_MODELS=qwen/qwen3.8-27b
 ```
 
 Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `http://localhost:8080` nas duas primeiras variáveis.
@@ -85,6 +89,17 @@ Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `
 "A IA" é o Gemini ou a Groq (`services/ai/genai.py` e `services/ai/groq.py`). A API tenta os modelos de um provedor e, se todos falharem, os do outro; a ordem vem do `GROQ_FIRST`. O log mostra quanto tempo cada tentativa levou.
 
 Se a Brave falhar, a análise continua só com a IA, sem a lista de fontes.
+
+### Como a imagem é analisada
+
+No menu, a opção 1 aceita texto, link ou imagem (print da notícia).
+
+1. O webhook (`"base64": true`) traz a imagem em base64. Se não vier, a API pede a mídia à Evolution em `POST /chat/getBase64FromMediaMessage/{instância}` pelo `key.id` da mensagem (`services/evolution/chats.py`).
+2. A API decodifica a imagem e confere o formato (JPEG, PNG ou WebP) e o tamanho (até 3 MB) (`load_image` em `services/analysis/news.py`).
+3. Um modelo com visão transcreve a notícia da imagem e descreve o que for relevante (`prompts/image_extraction.json`). Começa sempre pelo Gemini (`GEMINI_VISION_MODELS`), porque na Groq cada imagem consome cerca de 2 mil tokens do limite por minuto; a reserva é a Groq (`GROQ_VISION_MODELS`). Se a imagem não tiver nada para verificar, o modelo responde `SEM_NOTICIA` e o usuário é avisado.
+4. O texto extraído (mais a legenda, se houver) segue o mesmo fluxo da notícia em texto: consulta, busca na Brave, veredito e fontes.
+
+O base64 da imagem nunca é escrito no log.
 
 ## 3. Subir
 

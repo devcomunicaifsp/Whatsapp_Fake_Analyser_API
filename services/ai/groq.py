@@ -4,6 +4,7 @@ import time
 
 from httpx import AsyncClient
 
+from services.ai.image import ImageInput
 from settings.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,14 @@ async def generate_groq(
     timeout_ms: int,
     task: str,
     client: AsyncClient,
+    image: ImageInput | None = None,
 ) -> str | None:
+    # Com imagem, o conteúdo do usuário vira uma lista (texto + data URL), só para modelos de visão
+    user_content = contents if image is None else [
+        {"type": "text", "text": contents},
+        {"type": "image_url", "image_url": {"url": image.data_url}},
+    ]
+
     for model in models:
         start = time.perf_counter()
         try:
@@ -35,7 +43,7 @@ async def generate_groq(
                     "model": model,
                     "messages": [
                         {"role": "system", "content": system_instruction},
-                        {"role": "user", "content": contents},
+                        {"role": "user", "content": user_content},
                     ],
                 },
                 headers={"Authorization": f"Bearer {groq_api_key}"},

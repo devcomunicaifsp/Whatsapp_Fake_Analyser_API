@@ -10,6 +10,7 @@ from google.genai import types
 from httpx import AsyncClient
 
 from services.ai.groq import generate_groq
+from services.ai.image import ImageInput
 from services.search.brave import SearchResult
 from settings.settings import Settings
 
@@ -24,6 +25,9 @@ ANALYSIS_MODELS = [model.strip() for model in settings.GEMINI_MODELS.split(",") 
 QUERY_MODELS = [model.strip() for model in settings.GEMINI_QUERY_MODELS.split(",") if model.strip()]
 GROQ_ANALYSIS_MODELS = [model.strip() for model in settings.GROQ_MODELS.split(",") if model.strip()]
 GROQ_QUERY_MODELS = [model.strip() for model in settings.GROQ_QUERY_MODELS.split(",") if model.strip()]
+# Leitura de imagem: só modelos com visão (os gpt-oss da Groq não leem imagens)
+VISION_MODELS = [model.strip() for model in settings.GEMINI_VISION_MODELS.split(",") if model.strip()]
+GROQ_VISION_MODELS = [model.strip() for model in settings.GROQ_VISION_MODELS.split(",") if model.strip()]
 
 # true: Groq → Gemini; false: Gemini → Groq
 GROQ_FIRST = settings.GROQ_FIRST
@@ -32,6 +36,11 @@ GROQ_FIRST = settings.GROQ_FIRST
 # às vezes fica pendurado em vez de responder 503, e aí passamos para o próximo.
 ANALYSIS_TIMEOUT_MS = 20_000
 QUERY_TIMEOUT_MS = 8_000
+# Ler a imagem demora mais que gerar a consulta
+IMAGE_TIMEOUT_MS = 25_000
+
+# Resposta combinada no prompt image_extraction quando a imagem não traz nada para verificar
+NO_NEWS_MARKER = "SEM_NOTICIA"
 
 # Horário de Brasília (sem horário de verão desde 2019); não depende do tzdata da imagem
 BRASILIA = timezone(timedelta(hours=-3))
@@ -39,7 +48,8 @@ BRASILIA = timezone(timedelta(hours=-3))
 client = genai.Client(api_key=settings.GEMINI_API_KEY)
 
 
-# Tenta os dois provedores na ordem do GROQ_FIRST; None só se todos os modelos falharem
+# Tenta os dois provedores na ordem do GROQ_FIRST (ou de groq_first, se informado);
+# None só se todos os modelos falharem
 async def generate_with_fallback(
     gemini_models: list[str],
     groq_models: list[str],
@@ -48,16 +58,22 @@ async def generate_with_fallback(
     timeout_ms: int,
     task: str,
     http_client: AsyncClient,
+    image: ImageInput | None = None,
+    groq_first: bool | None = None,
 ) -> str | None:
     start = time.perf_counter()
 
     async def gemini() -> str | None:
-        return await generate_gemini(gemini_models, contents, system_instruction, timeout_ms, task)
+        return await generate_gemini(gemini_models, contents, system_instruction, timeout_ms, task, image)
 
     async def groq() -> str | None:
-        return await generate_groq(groq_models, contents, system_instruction, timeout_ms, task, http_client)
+        return await generate_groq(
+            groq_models, contents, system_instruction, timeout_ms, task, http_client, image=image,
+        )
 
-    for provider in ([groq, gemini] if GROQ_FIRST else [gemini, groq]):
+    groq_first = GROQ_FIRST if groq_first is None else groq_first
+
+    for provider in ([groq, gemini] if groq_first else [gemini, groq]):
         text = await provider()
         if text is not None:
             logger.info("%s concluída em %.1fs no total", task.capitalize(), time.perf_counter() - start)
@@ -74,13 +90,20 @@ async def generate_gemini(
     system_instruction: str,
     timeout_ms: int,
     task: str,
+    image: ImageInput | None = None,
 ) -> str | None:
+    # Com imagem, o Gemini recebe a imagem e o texto juntos
+    parts = contents if image is None else [
+        types.Part.from_bytes(data=image.data, mime_type=image.mime_type),
+        contents,
+    ]
+
     for model in models:
         start = time.perf_counter()
         try:
             response = await client.aio.models.generate_content(
                 model=model,
-                contents=contents,
+                contents=parts,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     http_options=types.HttpOptions(timeout=timeout_ms),
@@ -122,6 +145,39 @@ async def search_query(notice: str, http_client: AsyncClient) -> str | None:
 
     # Só a primeira linha, sem aspas que o modelo às vezes coloca
     return text.strip().splitlines()[0].strip().strip('"\'')
+
+
+# Transcreve a notícia da imagem para seguir o mesmo fluxo do texto.
+# Retorna o texto, NO_NEWS_MARKER se não houver o que verificar, ou None se a IA falhar.
+async def image_extraction(
+    image: ImageInput, caption: str | None, http_client: AsyncClient,
+) -> str | None:
+    text = await generate_with_fallback(
+        VISION_MODELS,
+        GROQ_VISION_MODELS,
+        build_image_contents(caption),
+        get_prompt_text("image_extraction"),
+        IMAGE_TIMEOUT_MS,
+        "leitura da imagem",
+        http_client,
+        image=image,
+        # Gemini primeiro: na Groq cada imagem consome ~2 mil tokens do limite por minuto
+        groq_first=False,
+    )
+    if text is None:
+        return None
+
+    text = text.strip()
+    if NO_NEWS_MARKER in text.upper():
+        return NO_NEWS_MARKER
+    return text
+
+
+def build_image_contents(caption: str | None) -> str:
+    caption = (caption or "").strip()
+    if not caption:
+        return "Imagem enviada pelo usuário, sem legenda."
+    return f"Imagem enviada pelo usuário. Legenda:\n<legenda>\n{caption}\n</legenda>"
 
 
 # Retorna o texto da análise, ou None se a IA falhar ou não devolver texto

@@ -18,6 +18,9 @@ class ParsedMessage:
     text: str | None = None
     caption: str | None = None
     base64: str | None = None
+    mimetype: str | None = None
+    # key.id da mensagem: usado para baixar a imagem na Evolution quando o base64 não vem
+    message_id: str | None = None
 
 
 # Chaves que acompanham o conteúdo, mas não são o conteúdo em si
@@ -68,6 +71,8 @@ def parse_message(data: dict | None) -> ParsedMessage:
             MessageType.IMAGE,
             caption=image.get("caption"),
             base64=base64 or message.get("base64"),
+            mimetype=image.get("mimetype"),
+            message_id=((data or {}).get("key") or {}).get("id"),
         )
 
     content_keys = [key for key in message if key not in METADATA_KEYS]
