@@ -4,6 +4,7 @@ from services.analysis.news import (
     ImageError,
     ImageTooLargeError,
     InvalidImageError,
+    NewsAnalysis,
     NoNewsInImageError,
     analyse_image,
     analyse_news,
@@ -17,6 +18,8 @@ from services.evolution.chats import get_media_base64
 from services.evolution.messages import send_text_message, get_template
 
 from services.handlers.parser import MessageType, ParsedMessage
+
+from services.registry.news import schedule_registration
 
 from settings.settings import Settings
 
@@ -139,7 +142,7 @@ async def get_image_base64(parsed: ParsedMessage, client: AsyncClient) -> tuple[
 
 async def send_analysis(
     jid: str,
-    analysis: str | None,
+    analysis: NewsAnalysis | None,
     store: MemoryConversationStore,
     client: AsyncClient,
 ):
@@ -149,9 +152,12 @@ async def send_analysis(
         await send(jid, get_template("analysis_failed"), client)
         return
 
-    await send(jid, analysis, client)
+    await send(jid, analysis.message, client)
     await send(jid, get_template("analysis_done"), client)
     store.reset(jid)
+
+    # Registro no banco (Azure) só depois da resposta, em segundo plano: não atrasa a conversa
+    schedule_registration(analysis, jid)
 
 
 def get_greeting(user_name: str | None) -> str:

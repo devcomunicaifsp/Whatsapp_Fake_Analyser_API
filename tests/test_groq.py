@@ -50,6 +50,24 @@ async def test_envia_o_request_no_formato_da_openai():
     }
 
 
+async def test_envia_a_temperatura_so_quando_informada():
+    client, requests = fake_client({"principal": (200, chat_response("ok"))})
+
+    await groq.generate_groq(["principal"], "a notícia", "o prompt", 20_000, "análise", client, temperature=0.2)
+    await generate(client)
+
+    assert json.loads(requests[0].content)["temperature"] == 0.2
+    assert "temperature" not in json.loads(requests[1].content)
+
+
+async def test_guarda_o_modelo_que_respondeu():
+    client, _ = fake_client({"principal": (429, {}), "reserva": (200, chat_response("ok"))})
+    groq.answered_model.set(None)
+
+    assert await generate(client, models=("principal", "reserva")) == "ok"
+    assert groq.answered_model.get() == "reserva"
+
+
 async def test_com_imagem_envia_texto_e_data_url():
     client, requests = fake_client({"visao": (200, chat_response("texto da imagem"))})
     image = ImageInput(data=b"hello", mime_type="image/png")

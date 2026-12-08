@@ -75,6 +75,16 @@ GROQ_API_KEY=<sua chave da Groq>
 # GROQ_QUERY_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-20b
 # Só modelos de visão (os gpt-oss não leem imagens)
 # GROQ_VISION_MODELS=qwen/qwen3.8-27b
+
+# Opcional: registro das notícias no Azure SQL (FakeAnalyzerDB, compartilhado com o portal
+# e os outros bots). Sem estas variáveis o registro fica desligado e o bot funciona igual.
+# DB_SERVER=<servidor>.database.windows.net
+# DB_PORT=1433
+# DB_DATABASE=FakeAnalyzerDB
+# DB_USER=<usuário>
+# DB_PASSWORD=<senha>
+# usuario_id do "Bot WhatsApp" na tabela Usuario
+# DB_BOT_USER_ID=<uuid>
 ```
 
 Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `http://localhost:8080` nas duas primeiras variáveis.
@@ -85,6 +95,7 @@ Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `
 2. A Brave Search (`web/search`, Brasil, pt-br) devolve até 8 resultados atuais (`services/search/brave.py`).
 3. A IA recebe a data de hoje, a notícia e os resultados numerados, e dá o veredito citando as fontes com `[n]` (`prompts/prompt.json`).
 4. A API anexa os links das fontes citadas, tirados dos resultados reais da Brave (`services/analysis/news.py`).
+5. Depois da resposta, a IA escreve um bloco `---DADOS---` com título, categoria e confiança. Ele é removido antes de a resposta ir para o usuário e só serve para o registro no banco.
 
 "A IA" é o Gemini ou a Groq (`services/ai/genai.py` e `services/ai/groq.py`). A API tenta os modelos de um provedor e, se todos falharem, os do outro; a ordem vem do `GROQ_FIRST`. O log mostra quanto tempo cada tentativa levou.
 
@@ -100,6 +111,17 @@ No menu, a opção 1 aceita texto, link ou imagem (print da notícia).
 4. O texto extraído (mais a legenda, se houver) segue o mesmo fluxo da notícia em texto: consulta, busca na Brave, veredito e fontes.
 
 O base64 da imagem nunca é escrito no log.
+
+### Como a notícia é registrada no banco
+
+Com as variáveis `DB_*` no `.env`, cada análise concluída é registrada no Azure SQL (`services/registry/news.py`). O registro roda **depois** da resposta, em segundo plano: a conversa nunca espera o banco nem lê dele, e qualquer falha só vai para o log.
+
+- **`Noticia`**: `texto` é a notícia enviada (ou o texto transcrito da imagem); `titulo`, `categoria_id` e `confianca_ia` vêm do bloco de dados da IA; `verdadeiro_ia` é 1 para verdadeira, 0 para falsa e nulo quando não foi possível confirmar (o prompt só tem esses três vereditos); `justificativa` começa pelo veredito (`FALSA: ...`); `cadastrado_por` é o usuário do bot (`DB_BOT_USER_ID`). A coluna `imagem` fica nula.
+- **`Fonte_Consultada`**: os links listados na resposta, com a descrição da Brave em `resumo`.
+- **`Origem`**: uma linha por envio, com o estado (`Uf`) tirado do DDD do número. Sem DDD (por exemplo, remetente `@lid`) ou com um estado que ainda não está na tabela `Uf`, a origem fica de fora.
+- **Duplicadas**: `hash_conteudo` é o SHA-256 do texto em minúsculas, o mesmo cálculo do bot do Telegram. Se a notícia já existe, só uma `Origem` nova é gravada, sem mudar o veredito.
+
+O banco é serverless e pausa quando fica parado: a primeira conexão pode falhar enquanto ele "acorda". A API tenta 5 vezes, com 15 s entre as tentativas (`services/database/azure.py`).
 
 ## 3. Subir
 

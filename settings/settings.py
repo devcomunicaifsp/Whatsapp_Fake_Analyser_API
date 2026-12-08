@@ -27,3 +27,13 @@ class Settings(BaseSettings):
     # Só modelos de visão; os gpt-oss não leem imagens
     GROQ_VISION_MODELS: str = "qwen/qwen3.8-27b"
     GROQ_FIRST: bool = False
+
+    # Azure SQL (FakeAnalyzerDB): registro das notícias, separado da conversa com o usuário.
+    # Opcionais: sem eles o registro fica desligado e o bot responde normalmente.
+    DB_SERVER: str | None = None
+    DB_PORT: int = 1433
+    DB_DATABASE: str | None = None
+    DB_USER: str | None = None
+    DB_PASSWORD: str | None = None
+    # usuario_id do "Bot WhatsApp" na tabela Usuario (Origem.usuario_id e Noticia.cadastrado_por)
+    DB_BOT_USER_ID: str | None = None

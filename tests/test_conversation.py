@@ -4,7 +4,7 @@ from services.conversation.state import ConversationState, MemoryConversationSto
 
 from services.evolution.messages import get_template
 
-from services.analysis.news import ImageTooLargeError, NoNewsInImageError
+from services.analysis.news import ImageTooLargeError, NewsAnalysis, NoNewsInImageError
 
 from services.handlers import conversation
 
@@ -16,6 +16,13 @@ pytestmark = pytest.mark.anyio
 JID = "5511999999999@s.whatsapp.net"
 
 MENU = get_template("menu")
+
+
+# Os fakes guardam só o texto da resposta; o NewsAnalysis é montado na hora
+def as_analysis(notice: str, message: str | None) -> NewsAnalysis | None:
+    if message is None:
+        return None
+    return NewsAnalysis(notice=notice, message=message, verdict=None, justification="", title=notice[:80])
 
 
 class FakeClock:
@@ -31,9 +38,9 @@ class FakeGemini:
         self.result: str | None = "Resultado: a notícia é FALSA."
         self.calls: list[str] = []
 
-    async def __call__(self, notice: str, client) -> str | None:
+    async def __call__(self, notice: str, client) -> NewsAnalysis | None:
         self.calls.append(notice)
-        return self.result
+        return as_analysis(notice, self.result)
 
 
 @pytest.fixture
@@ -62,11 +69,11 @@ class FakeImageAnalysis:
         self.error: Exception | None = None
         self.calls: list[tuple] = []
 
-    async def __call__(self, image, caption, client) -> str | None:
+    async def __call__(self, image, caption, client) -> NewsAnalysis | None:
         self.calls.append((image, caption))
         if self.error:
             raise self.error
-        return self.result
+        return as_analysis("texto da imagem", self.result)
 
 
 @pytest.fixture
@@ -91,6 +98,14 @@ def evolution_media(monkeypatch):
     fake = FakeEvolutionMedia()
     monkeypatch.setattr(conversation, "get_media_base64", fake)
     return fake
+
+
+# Nenhum teste fala com o banco: os registros agendados ficam numa lista
+@pytest.fixture(autouse=True)
+def registrations(monkeypatch):
+    scheduled: list[tuple[NewsAnalysis, str]] = []
+    monkeypatch.setattr(conversation, "schedule_registration", lambda analysis, jid: scheduled.append((analysis, jid)))
+    return scheduled
 
 
 @pytest.fixture
@@ -375,3 +390,42 @@ async def test_fluxo_completo_menu_noticia_e_menu_de_novo(store, sent, gemini):
     assert sent[-2] == get_template("analysis_done")
     assert MENU in sent[-1]
     assert not awaiting(store)
+
+
+# ---------- registro no banco ----------
+
+async def test_analise_concluida_agenda_o_registro_depois_da_resposta(store, sent, gemini, registrations):
+    store.set_awaiting(JID)
+
+    await receive(store, text("Vacina causa autismo"))
+
+    assert len(registrations) == 1
+    analysis, jid = registrations[0]
+    assert (analysis.notice, analysis.message, jid) == ("Vacina causa autismo", "Resultado: a notícia é FALSA.", JID)
+    assert sent[-1] == get_template("analysis_done")
+
+
+async def test_imagem_analisada_tambem_e_registrada(store, sent, image_ai, registrations):
+    store.set_awaiting(JID)
+
+    await receive(store, IMAGE)
+
+    assert [analysis.notice for analysis, _ in registrations] == ["texto da imagem"]
+
+
+async def test_falha_da_analise_nao_registra(store, sent, gemini, registrations):
+    store.set_awaiting(JID)
+    gemini.result = None
+
+    await receive(store, text("notícia"))
+
+    assert registrations == []
+
+
+async def test_imagem_sem_noticia_nao_registra(store, sent, image_ai, registrations):
+    store.set_awaiting(JID)
+    image_ai.error = NoNewsInImageError()
+
+    await receive(store, IMAGE)
+
+    assert registrations == []
