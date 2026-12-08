@@ -44,9 +44,10 @@ class FakeGroq:
         self.result = result
         self.calls = []
 
-    async def __call__(self, models, contents, system_instruction, timeout_ms, task, client, image=None):
+    async def __call__(self, models, contents, system_instruction, timeout_ms, task, client, image=None, temperature=None):
         self.calls.append({
             "models": models, "contents": contents, "timeout_ms": timeout_ms, "task": task, "image": image,
+            "temperature": temperature,
         })
         return self.result
 
@@ -195,6 +196,48 @@ async def test_gemini_e_groq_falham_retorna_none(monkeypatch, groq):
 
     assert await genai.text_analisys("notícia", RESULTS, None) is None
     assert len(groq.calls) == 1
+
+
+# ---------- temperatura ----------
+
+async def test_analise_na_groq_usa_temperatura_baixa(monkeypatch, groq):
+    models = fake_gemini(monkeypatch, error=RuntimeError("503"))
+    groq.result = "ok"
+
+    await genai.text_analisys("notícia", RESULTS, None)
+
+    assert groq.calls[0]["temperature"] == genai.GROQ_ANALYSIS_TEMPERATURE
+    # Gemini 3 fica com a temperatura padrão
+    assert models.calls[0]["config"].temperature is None
+
+
+async def test_consulta_e_imagem_mantem_a_temperatura_padrao(monkeypatch, groq):
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+    groq.result = "consulta"
+
+    await genai.search_query("notícia", None)
+    await genai.image_extraction(ImageInput(data=b"x", mime_type="image/png"), None, None)
+
+    assert [call["temperature"] for call in groq.calls] == [None, None]
+
+
+# ---------- modelo que respondeu (modelo_ia no registro) ----------
+
+async def test_guarda_o_modelo_do_gemini_que_respondeu(monkeypatch):
+    monkeypatch.setattr(genai, "ANALYSIS_MODELS", ["a", "b"])
+    fake_gemini(monkeypatch, result=SimpleNamespace(text="ok"), by_model={"a": RuntimeError("503")})
+
+    await genai.text_analisys("notícia", RESULTS, None)
+
+    assert genai.answered_model.get() == "b"
+
+
+async def test_falha_geral_limpa_o_modelo_da_analise_anterior(monkeypatch):
+    genai.answered_model.set("modelo-da-mensagem-anterior")
+    fake_gemini(monkeypatch, error=RuntimeError("503"))
+
+    assert await genai.text_analisys("notícia", RESULTS, None) is None
+    assert genai.answered_model.get() is None
 
 
 async def test_consulta_usa_os_modelos_de_consulta_da_groq(monkeypatch, groq):

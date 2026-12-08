@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 from httpx import AsyncClient
 
-from services.ai.groq import generate_groq
+from services.ai.groq import answered_model, generate_groq
 from services.ai.image import ImageInput
 from services.search.brave import SearchResult
 from settings.settings import Settings
@@ -39,6 +39,11 @@ QUERY_TIMEOUT_MS = 8_000
 # Ler a imagem demora mais que gerar a consulta
 IMAGE_TIMEOUT_MS = 25_000
 
+# Temperatura da análise na Groq: baixa para a mesma notícia receber o mesmo veredito.
+# No Gemini fica o padrão: a documentação do Gemini 3 recomenda não baixar a temperatura
+# (pode entrar em loop ou piorar a resposta).
+GROQ_ANALYSIS_TEMPERATURE = 0.2
+
 # Resposta combinada no prompt image_extraction quando a imagem não traz nada para verificar
 NO_NEWS_MARKER = "SEM_NOTICIA"
 
@@ -60,6 +65,7 @@ async def generate_with_fallback(
     http_client: AsyncClient,
     image: ImageInput | None = None,
     groq_first: bool | None = None,
+    groq_temperature: float | None = None,
 ) -> str | None:
     start = time.perf_counter()
 
@@ -68,7 +74,8 @@ async def generate_with_fallback(
 
     async def groq() -> str | None:
         return await generate_groq(
-            groq_models, contents, system_instruction, timeout_ms, task, http_client, image=image,
+            groq_models, contents, system_instruction, timeout_ms, task, http_client,
+            image=image, temperature=groq_temperature,
         )
 
     groq_first = GROQ_FIRST if groq_first is None else groq_first
@@ -120,6 +127,7 @@ async def generate_gemini(
         # response.text vem None quando a resposta é bloqueada ou vazia
         if response.text and response.text.strip():
             logger.info("Gemini %s respondeu %s em %.1fs", model, task, time.perf_counter() - start)
+            answered_model.set(model)
             return response.text
 
         logger.warning("Gemini %s não retornou texto em %s", model, task)
@@ -180,10 +188,12 @@ def build_image_contents(caption: str | None) -> str:
     return f"Imagem enviada pelo usuário. Legenda:\n<legenda>\n{caption}\n</legenda>"
 
 
-# Retorna o texto da análise, ou None se a IA falhar ou não devolver texto
+# Retorna o texto da análise, ou None se a IA falhar ou não devolver texto.
+# O nome do modelo que respondeu fica em answered_model (modelo_ia no registro da notícia).
 async def text_analisys(
     notice: str, search_results: list[SearchResult], http_client: AsyncClient,
 ) -> str | None:
+    answered_model.set(None)
     # O erro fica só no log; o usuário recebe uma mensagem padrão
     return await generate_with_fallback(
         ANALYSIS_MODELS,
@@ -193,6 +203,7 @@ async def text_analisys(
         ANALYSIS_TIMEOUT_MS,
         "análise",
         http_client,
+        groq_temperature=GROQ_ANALYSIS_TEMPERATURE,
     )
 
 

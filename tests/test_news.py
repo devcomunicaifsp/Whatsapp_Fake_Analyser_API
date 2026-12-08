@@ -62,7 +62,8 @@ async def test_falha_da_busca_ainda_analisa_sem_fontes(monkeypatch):
     result = await news.analyse_news("Notícia", client=None)
 
     assert pipeline.calls[2] == ("text_analisys", "Notícia", [])
-    assert result == "*Veredito:* ❓ Não foi possível confirmar"
+    assert result.message == "*Veredito:* ❓ Não foi possível confirmar"
+    assert result.sources == ()
 
 
 async def test_falha_da_analise_retorna_none(monkeypatch):
@@ -76,7 +77,98 @@ async def test_anexa_os_links_citados(monkeypatch):
 
     result = await news.analyse_news("Notícia", client=None)
 
-    assert result.endswith("*Fontes:*\n[3] https://fonte3.example\n[1] https://fonte1.example")
+    assert result.message.endswith("*Fontes:*\n[3] https://fonte3.example\n[1] https://fonte1.example")
+    # As fontes do registro são as mesmas listadas para o usuário
+    assert [source.url for source in result.sources] == ["https://fonte3.example", "https://fonte1.example"]
+
+
+ANSWER = (
+    "*Veredito:* ❌ Falsa\n\n"
+    "*Justificativa:* A *Anvisa* desmentiu [1]. Estudos não mostram relação [2][3].\n\n"
+    "---DADOS---\n"
+    "Título: Vacina não causa autismo\n"
+    "Categoria: Saúde\n"
+    "Confiança: 0.92"
+)
+
+
+async def test_bloco_de_dados_vai_para_o_registro_e_nao_para_o_usuario(monkeypatch):
+    Pipeline(monkeypatch, analysis=ANSWER)
+    # O provedor que respondeu grava o modelo; aqui o fake da análise não chama nenhum
+    news.answered_model.set("gemini-teste")
+
+    result = await news.analyse_news("Vacina causa autismo!!", client=None)
+
+    assert "DADOS" not in result.message and "Confiança" not in result.message
+    assert result.message.startswith("*Veredito:* ❌ Falsa\n\n*Justificativa:*")
+    assert result.message.endswith("[1] https://fonte1.example\n[2] https://fonte2.example\n[3] https://fonte3.example")
+    assert result.notice == "Vacina causa autismo!!"
+    assert result.verdict is news.Verdict.FALSE
+    assert result.justification == "A Anvisa desmentiu. Estudos não mostram relação."
+    assert (result.title, result.category, result.confidence) == ("Vacina não causa autismo", "Saúde", 0.92)
+    assert result.model == "gemini-teste"
+
+
+async def test_citacoes_com_colchetes_de_largura_total(monkeypatch):
+    # Formato que o gpt-oss da Groq usou num teste real (2026-12-08)
+    Pipeline(monkeypatch, analysis="*Justificativa:* Veículos confirmam【2】【4】 e ［6］.")
+
+    result = await news.analyse_news("Notícia", client=None)
+
+    assert "【" not in result.message and "［" not in result.message
+    assert result.message.startswith("*Justificativa:* Veículos confirmam[2][4] e [6].")
+    assert [source.url for source in result.sources] == [
+        "https://fonte2.example", "https://fonte4.example", "https://fonte6.example",
+    ]
+    assert result.justification == "Veículos confirmam e."
+
+
+def test_sem_bloco_de_dados_usa_o_comeco_da_noticia_como_titulo():
+    notice = "Receita libera devolução do DPVAT de R$ 1.800.   Pague a taxa de R$ 38 por Pix e receba em 10 minutos."
+
+    result = news.build_news_analysis(notice, "*Veredito:* ❌ Falsa\n\n*Justificativa:* Golpe.", [])
+
+    assert result.message == "*Veredito:* ❌ Falsa\n\n*Justificativa:* Golpe."
+    assert result.title == "Receita libera devolução do DPVAT de R$ 1.800. Pague a taxa de R$ 38 por Pix e r"
+    assert (result.category, result.confidence, result.model) == (None, None, None)
+    assert result.verdict is news.Verdict.FALSE
+
+
+def test_bloco_de_dados_com_negrito_e_sem_acentos():
+    text = "*Veredito:* ✅ Verdadeira\n\n*Justificativa:* ok.\n\n**---DADOS---**\n*Titulo:* \"IBGE divulga IPCA\"\n*Categoria:* Outros\n*Confianca:* 0,8"
+
+    result = news.build_news_analysis("n", text, [])
+
+    assert result.message == "*Veredito:* ✅ Verdadeira\n\n*Justificativa:* ok."
+    assert (result.title, result.category, result.confidence) == ("IBGE divulga IPCA", "Outros", 0.8)
+
+
+@pytest.mark.parametrize(("line", "verdict"), [
+    ("*Veredito:* ✅ Verdadeira", news.Verdict.TRUE),
+    ("*Veredito:* ❌ Falsa", news.Verdict.FALSE),
+    # Saiu do prompt; se um modelo ainda usar, conta como falsa
+    ("*Veredito:* ⚠️ Enganosa", news.Verdict.FALSE),
+    ("*Veredito:* enganosa", news.Verdict.FALSE),
+    ("*Veredito:* ❓ Não foi possível confirmar", news.Verdict.UNCONFIRMED),
+    ("*Veredito:* Não foi possível confirmar se é verdadeira", news.Verdict.UNCONFIRMED),
+    ("*Veredito:* falsa", news.Verdict.FALSE),
+    ("Sem veredito nenhum", None),
+])
+def test_veredito(line, verdict):
+    assert news.parse_verdict(f"{line}\n\n*Justificativa:* x") is verdict
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("0.85", 0.85), ("0,9", 0.9), ("1", 1.0), ("0", 0.0), ("85%", 0.85), ("95", 0.95),
+    ("0.123456", 0.1235), ("150", None), ("alta", None), (None, None),
+])
+def test_confianca(value, expected):
+    assert news.parse_confidence(value) == expected
+
+
+def test_titulo_limitado_a_255_caracteres():
+    assert len(news.clean_title("a" * 300)) == 255
+    assert news.clean_title("  ") is None
 
 
 def test_sem_citacao_lista_os_3_primeiros():

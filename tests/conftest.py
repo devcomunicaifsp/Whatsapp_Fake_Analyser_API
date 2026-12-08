@@ -14,6 +14,9 @@ os.environ["BRAVE_SEARCH_API_KEY"] = "test-brave-key"
 os.environ["GROQ_API_KEY"] = "test-groq-key"
 # Ordem padrão nos testes, mesmo que o .env tenha GROQ_FIRST=true
 os.environ["GROQ_FIRST"] = "false"
+# Banco desligado nos testes, mesmo com as credenciais reais no .env (vazio = não configurado)
+for name in ("DB_SERVER", "DB_DATABASE", "DB_USER", "DB_PASSWORD", "DB_BOT_USER_ID"):
+    os.environ[name] = ""
 
 
 # Testes async rodam com o plugin do anyio (já instalado com o FastAPI), só no asyncio

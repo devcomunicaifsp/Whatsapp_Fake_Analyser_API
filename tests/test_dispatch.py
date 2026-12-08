@@ -10,6 +10,8 @@ from dependencies.cordination import get_coordinator
 
 from fake_analyser_api.main import app
 
+from services.analysis.news import NewsAnalysis
+
 from services.conversation.state import ConversationState, MemoryConversationStore
 
 from services.cordination.cordination import MemoryCoordinator
@@ -45,11 +47,12 @@ def sent(monkeypatch):
         return {}
 
     async def fake_analyse_news(notice, client):
-        return "Análise do Gemini"
+        return NewsAnalysis(notice=notice, message="Análise do Gemini", verdict=None, justification="", title=notice)
 
     # Nenhuma chamada real à Evolution, à Brave ou ao Gemini
     monkeypatch.setattr(conversation, "send_text_message", fake_send_text_message)
     monkeypatch.setattr(conversation, "analyse_news", fake_analyse_news)
+    monkeypatch.setattr(conversation, "schedule_registration", lambda analysis, jid: None)
     return messages
 
 
