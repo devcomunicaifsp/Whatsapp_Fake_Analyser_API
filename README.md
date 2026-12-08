@@ -2,7 +2,7 @@
 
 API intermediária (FastAPI) do chatbot **Fake Analyser**. Ela se comunica com a Evolution API: recebe os webhooks de mensagens do WhatsApp, decide a resposta e envia as mensagens de volta.
 
-A Evolution API (e o banco dela) sobem em **outro repositório**, `fake_analyser_whatsapp_chatbot`. Este projeto não altera a estrutura interna da Evolution, só consome a API dela.
+A Evolution API (e o banco dela) sobem em **outro repositório**, `Whatsapp_Evolution_API`. Este projeto não altera a estrutura interna da Evolution, só consome a API dela.
 
 ## Visão geral
 
@@ -10,9 +10,9 @@ Dois projetos Docker Compose separados, conectados por uma rede compartilhada.
 
 | Serviço | Repositório / pasta | Container | Porta no PC | Porta interna |
 |---|---|---|---|---|
-| **API intermediária** (FastAPI) | `fake_analyser` (este) | `fake-analyser-api` | 8000 | 8000 |
-| Evolution API | `fake_analyser_whatsapp_chatbot` (outro repo) | `evolution_api` | 8080 | 8080 |
-| Banco da Evolution (Postgres) | `fake_analyser_whatsapp_chatbot` (outro repo) | `evolution_db` | não publicada | 5432 |
+| **API intermediária** (FastAPI) | `Whatsapp_Fake_Analyser_API` (este) | `fake-analyser-api` | 8000 | 8000 |
+| Evolution API | `Whatsapp_Evolution_API` (outro repo) | `evolution_api` | 8080 | 8080 |
+| Banco da Evolution (Postgres) | `Whatsapp_Evolution_API` (outro repo) | `evolution_db` | não publicada | 5432 |
 
 Ajuste os nomes das pastas se os seus forem diferentes. Todos os comandos abaixo são executados no terminal do WSL, dentro da pasta deste projeto.
 
@@ -33,7 +33,7 @@ Ajuste os nomes das pastas se os seus forem diferentes. Todos os comandos abaixo
    docker network create fake-analyser-net
    ```
    Se responder que já existe, está tudo certo. O `docker-compose.yml` desta API também deve declarar `fake-analyser-net` como rede `external: true`.
-3. Evolution API rodando. Siga o README do repositório `fake_analyser_whatsapp_chatbot` antes de subir esta API.
+3. Evolution API rodando. Siga o README do repositório `Whatsapp_Evolution_API` antes de subir esta API.
 
 ## 2. Configuração de ambiente
 
