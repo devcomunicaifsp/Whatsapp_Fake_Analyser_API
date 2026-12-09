@@ -4,6 +4,49 @@ API intermediária (FastAPI) do chatbot **Fake Analyser**. Ela se comunica com a
 
 A Evolution API (e o banco dela) sobem em **outro repositório**, `Whatsapp_Evolution_API`. Este projeto não altera a estrutura interna da Evolution, só consome a API dela.
 
+## O que o bot faz
+
+O usuário conversa com o bot em uma conversa privada do WhatsApp (grupos, status e canais são ignorados):
+
+1. Na primeira mensagem, o bot se apresenta e mostra o menu numerado:
+   ```
+   1 - Analisar notícia (texto, link ou imagem)
+   2 - Como funciona
+   ```
+2. Na opção 1, o usuário envia o **texto**, o **link** ou um **print** da notícia (`0` ou `menu` cancela). O pedido expira depois de 10 minutos sem resposta.
+3. O bot pesquisa o assunto na web (Brave Search), a IA (Gemini, com a Groq de reserva) avalia a notícia com base nos resultados e o bot responde:
+   ```
+   *Veredito:* ❌ Falsa
+   *Justificativa:* <2 a 4 frases, citando as fontes [1], [2]...>
+   [1] https://...
+   [2] https://...
+   ```
+   Os vereditos possíveis são ✅ Verdadeira, ❌ Falsa e ❓ Não foi possível confirmar.
+4. Depois da resposta, a análise é registrada no banco compartilhado do projeto (Azure SQL), sem atrasar o usuário.
+
+A análise é automática e pode errar; o próprio bot avisa isso na opção "Como funciona". Os textos enviados pelo bot ficam em `templates/*.json`, e os prompts da IA em `prompts/*.json`.
+
+## Estrutura do projeto
+
+| Pasta | Conteúdo |
+|---|---|
+| `fake_analyser_api/main.py` | App FastAPI (o *lifespan* cria o cliente HTTP compartilhado) |
+| `routes/` | Endpoints: `instances.py` (instância e QR Code) e `messages.py` (webhook) |
+| `dependencies/` | Providers do `Depends` (cliente HTTP, coordenador) |
+| `services/evolution/` | Chamadas à Evolution: instâncias, webhook, envio de mensagens, download de mídia |
+| `services/handlers/` | Parser das mensagens do webhook e fluxo da conversa |
+| `services/conversation/` | Estado da conversa por usuário, em memória |
+| `services/cordination/` | `MemoryCoordinator`: descarta eventos repetidos (`key.id`) e processa em fila as mensagens de cada usuário (`remoteJid`) |
+| `services/search/` | Busca na Brave Search |
+| `services/ai/` | Gemini (`genai.py`) e Groq (`groq.py`), com modelos reserva |
+| `services/analysis/` | Fluxo da análise: consulta → busca → veredito → fontes |
+| `services/database/` e `services/registry/` | Conexão com o Azure SQL e registro das notícias (DDD → UF) |
+| `settings/settings.py` | Variáveis do `.env` (`pydantic-settings`) |
+| `templates/`, `prompts/` | Textos do bot e prompts da IA |
+| `tests/` | Testes automatizados (pytest) |
+
+A conversa **não usa banco de dados**: o estado fica em memória, e o bot responde mesmo com o banco fora do ar ou não configurado.
+
 ## Visão geral
 
 Dois projetos Docker Compose separados, conectados por uma rede compartilhada.
@@ -141,11 +184,22 @@ Confirme que respondem:
 
 ## 4. Conectar o WhatsApp
 
-1. Chame `GET http://localhost:8000/instances/qrcode/`. Se não houver instância, a API cria a `fake-analyser`, gera o QR Code e configura o webhook.
-2. No celular: **WhatsApp > Aparelhos conectados > Conectar um aparelho**, e escaneie o QR.
-3. Ao conectar, a Evolution dispara `connection.update` (`state: open`) e o bot envia a saudação para o próprio número.
+1. Chame `GET http://localhost:8000/instances/chatbot/` (pelo Swagger, em `/docs`). Se a Evolution ainda não tiver nenhuma instância, a API cria uma com o nome de `CHATBOT_INSTANCE_NAME`; depois conecta a instância, cria o webhook (se ela ainda não tiver um) e devolve o QR Code em base64.
+2. Para ver o QR como imagem, abra o **Manager** da Evolution em `http://localhost:8080/manager` (entre com a `AUTHENTICATION_API_KEY`) e abra a instância.
+3. No celular: **WhatsApp > Aparelhos conectados > Conectar um aparelho**, e escaneie o QR.
+4. Teste mandando uma mensagem de **outro número** para o número conectado.
+
+A rota usa a **primeira** instância que encontrar na Evolution. Para recriar a instância, apague a antiga primeiro (no Manager) e só depois chame a rota.
 
 Se a instância já estiver conectada (os dados ficam no volume da Evolution), não é preciso escanear de novo.
+
+### Trocar o número conectado
+
+Não é preciso apagar a instância: no Manager, faça **Logout** da instância, clique em **Conectar** e escaneie o novo QR com o outro celular. A instância e o webhook continuam os mesmos.
+
+Não deixe o mesmo número conectado em duas Evolutions ao mesmo tempo (por exemplo, a local e a do servidor): as duas receberiam as mensagens, e o usuário teria duas respostas.
+
+Nos comandos abaixo, `<instância>` é o valor de `CHATBOT_INSTANCE_NAME`.
 
 ## 5. Webhook
 
@@ -156,7 +210,7 @@ O webhook da instância deve ter:
   "webhook": {
     "enabled": true,
     "url": "http://fake-analyser-api:8000/messages/new-message/",
-    "events": ["MESSAGES_UPSERT", "CONNECTION_UPDATE"],
+    "events": ["MESSAGES_UPSERT"],
     "headers": { "apikey": "<sua chave>" },
     "base64": true
   }
@@ -164,8 +218,8 @@ O webhook da instância deve ter:
 ```
 
 - Cada evento é uma string **separada** na lista. `"MESSAGES_UPSERT, CONNECTION_UPDATE"` numa string só dá erro 400.
-- O código desta API só cria o webhook quando a instância ainda **não tem nenhum**. Para alterar um webhook existente, sobrescreva com `POST http://localhost:8080/webhook/set/fake-analyser` (header `apikey`) usando o JSON acima.
-- Para conferir o que está salvo: `GET http://localhost:8080/webhook/find/fake-analyser`.
+- O código desta API só cria o webhook quando a instância ainda **não tem nenhum**. Para alterar um webhook existente, sobrescreva com `POST http://localhost:8080/webhook/set/<instância>` (header `apikey`) usando o JSON acima.
+- Para conferir o que está salvo: `GET http://localhost:8080/webhook/find/<instância>`.
 
 ## 6. Testes rápidos
 
@@ -173,7 +227,7 @@ O webhook da instância deve ter:
   ```bash
   docker exec evolution_api sh -c "wget -qO- --post-data='{\"teste\":1}' --header='Content-Type: application/json' http://fake-analyser-api:8000/messages/new-message/"
   ```
-- **Envio de texto pela Evolution:** `POST http://localhost:8080/message/sendText/fake-analyser` com `{"number": "55DDDNUMERO", "text": "teste"}`.
+- **Envio de texto pela Evolution:** `POST http://localhost:8080/message/sendText/<instância>` com `{"number": "55DDDNUMERO", "text": "teste"}`.
 - **Mensagem recebida:** mande uma mensagem de **outro número** para o número conectado e acompanhe `docker compose logs -f` nesta pasta. Mensagem para si mesmo é um teste pouco confiável.
 
 ## 7. Comandos do dia a dia
@@ -188,14 +242,68 @@ docker compose down                     # para e remove os containers
 
 A API roda com `--reload` e o código montado como volume, então editar arquivos `.py` recarrega sozinho, sem rebuild.
 
-## 8. Problemas comuns
+## 8. Testes automatizados
+
+Os testes ficam em `tests/` e usam pytest. Nenhum teste faz chamadas reais à Evolution, às IAs, à Brave ou ao banco: tudo é simulado (mock). Como `Settings()` é lido no import dos módulos, o `tests/conftest.py` define variáveis de ambiente falsas antes, e não é preciso ter `.env` para rodar os testes.
+
+Com a API rodando (`docker compose up -d`):
+
+```bash
+docker compose exec fake-analyser-api pytest -q
+```
+
+Os testes rodam a partir da raiz do projeto, porque os caminhos dos templates usam a pasta atual.
+
+## 9. Deploy em servidor (VPS)
+
+O projeto roda em uma VPS Linux com Docker, do mesmo jeito que no PC. O que muda:
+
+1. **Swap**: em VPS com pouca memória (4 GB), crie um swap de 2 GB antes de subir os containers:
+   ```bash
+   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+   sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   ```
+2. **Código**: clone os dois repositórios com `git clone` e crie o `.env` de cada um na VPS (por exemplo, com `nano .env`), porque ele não vai para o Git. O `.env` desta API pode ser o mesmo do PC: as URLs já usam os nomes dos containers.
+3. **Portas fechadas para a internet**: o Docker publica as portas por cima do firewall (`ufw`). Nos dois `docker-compose.yml`, troque `"8000:8000"` por `"127.0.0.1:8000:8000"` e `"8080:8080"` por `"127.0.0.1:8080:8080"`. A Evolution continua chamando a API pela rede interna do Docker, então o webhook funciona sem porta pública.
+4. **Subir**: primeiro a Evolution, depois esta API (seção 3).
+5. **Acesso ao Swagger e ao Manager**: pelo túnel SSH, rodado **no seu PC** (não na VPS), com o terminal aberto enquanto estiver usando:
+   ```bash
+   ssh -o ServerAliveInterval=60 -L 18080:localhost:8080 -L 18000:localhost:8000 <usuário>@<ip-da-vps>
+   ```
+   Depois abra `http://localhost:18000/docs` e `http://localhost:18080/manager`. As portas 18000 e 18080 evitam conflito com uma Evolution/API rodando no próprio PC.
+6. **Firewall do provedor**: basta liberar a porta 22 (SSH). As portas 8000 e 8080 não precisam ser liberadas.
+7. **Azure SQL**: libere o IP da VPS no firewall do servidor SQL (Portal do Azure > SQL Server > Networking). Sem isso, o bot responde normalmente, mas o registro das notícias falha (só aparece no log).
+
+Os containers usam `restart: always`/`unless-stopped` e voltam sozinhos se a VPS reiniciar.
+
+## 10. Problemas comuns
 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
 | `500 Connection error: The Whatsapp's endpoint is inaccessible` | A API não alcança a Evolution | Conferir `docker exec fake-analyser-api env \| grep URL`: deve ser `http://evolution-api:8080`. Corrigir o `.env` e recriar o container |
-| Webhook não chega na API | URL salva antiga, evento não assinado ou containers fora da rede | `GET /webhook/find/fake-analyser`, `docker network inspect fake-analyser-net` e sobrescrever o webhook |
+| Webhook não chega na API | URL salva antiga, evento não assinado ou containers fora da rede | `GET /webhook/find/<instância>`, `docker network inspect fake-analyser-net` e sobrescrever o webhook |
 | `400 ... events[0] is not one of enum values` | Eventos juntos numa única string | Separar cada evento como string própria |
 | `container name "/fake-analyser-api" is already in use` | Container antigo com o mesmo nome | `docker rm -f fake-analyser-api` e subir de novo |
 | `permission denied` no socket do Docker | Usuário fora do grupo `docker` | `sudo usermod -aG docker $USER` e reabrir o terminal |
 | Mudou o `.env` e nada mudou | `restart` não relê o `.env` | `docker compose up -d --force-recreate` |
 | `Caught handled exception, but response already started` | Exceção HTTP dentro de uma background task | Ver a linha `Falha no handler...` acima dele no log |
+| `bind ... Address already in use` ao abrir o túnel SSH | O túnel foi rodado de dentro da VPS (ou já existe outro túnel aberto) | Rodar o `ssh -L ...` num terminal do **PC**; na VPS, encerrar túneis perdidos com `pkill -f ServerAliveInterval` |
+| `connection refused` em `localhost:18000`/`18080` | O túnel SSH caiu | Abrir o túnel de novo e deixar o terminal aberto |
+| O usuário recebe duas respostas | O mesmo número está conectado em duas Evolutions | Fazer Logout na Evolution que não deve responder |
+
+## 11. Limitações conhecidas e implementações futuras
+
+Limitações:
+
+- **Botões interativos não funcionam** no modo Baileys: a Evolution responde 200 em `/message/sendButtons`, mas o WhatsApp não mostra a mensagem. Por isso o menu é em texto numerado.
+- **Estado da conversa em memória**: se o container reiniciar, quem estava no meio de um pedido volta ao menu.
+- **Áudio e vídeo** não são analisados; o bot pede a notícia em texto, link ou imagem.
+- **A análise é automática** (IA + busca na web) e pode errar. Não há checagem humana.
+
+Implementações futuras sugeridas:
+
+- **Áudio**: mesmo fluxo da imagem (baixar a mídia, transcrever com a IA e seguir para `analyse_news`).
+- **Checagens já publicadas**: consultar verificações de agências (por exemplo, Google Fact Check Tools) antes da IA.
+- **Vídeos curtos**: começando só pela trilha de áudio.
+- **Autenticação do webhook**: necessária apenas se a API passar a receber o webhook pela internet.
