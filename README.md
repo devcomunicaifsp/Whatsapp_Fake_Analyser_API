@@ -14,7 +14,7 @@ O usuário conversa com o bot em uma conversa privada do WhatsApp (grupos, statu
    2 - Como funciona
    ```
 2. Na opção 1, o usuário envia o **texto**, o **link** ou um **print** da notícia (`0` ou `menu` cancela). O pedido expira depois de 10 minutos sem resposta.
-3. O bot pesquisa o assunto na web (Brave Search), a IA (Gemini, com a Groq de reserva) avalia a notícia com base nos resultados e o bot responde:
+3. O bot pesquisa o assunto na web (Brave Search), a IA (Groq e Gemini, um como reserva do outro) avalia a notícia com base nos resultados e o bot responde:
    ```
    *Veredito:* ❌ Falsa
    *Justificativa:* <2 a 4 frases, citando as fontes [1], [2]...>
@@ -70,9 +70,9 @@ As contas do Gemini, da Groq e da Brave Search estão no e-mail **dev.comunicaif
 
 | Serviço | Uso no projeto | Acesso |
 |---|---|---|
-| Google Gemini (Google AI Studio) | IA principal: análise da notícia e leitura de imagens | https://aistudio.google.com |
-| Groq | IA de reserva do Gemini | https://console.groq.com |
-| Brave Search API | Busca de notícias na web (chave compartilhada com o bot do Instagram) | https://api-dashboard.search.brave.com |
+| Google Gemini (Google AI Studio) | Leitura das imagens (1ª opção) e reserva da Groq na análise | https://aistudio.google.com |
+| Groq | Consulta de busca e análise da notícia (1ª opção) e reserva do Gemini na leitura de imagens | https://console.groq.com |
+| Brave Search API | Busca de notícias na web | https://api-dashboard.search.brave.com |
 | Azure SQL | Banco compartilhado `FakeAnalyzerDB` (registro das notícias) | https://portal.azure.com |
 | Evolution API | Conexão com o WhatsApp (roda no Docker, sem conta) | https://docs.evolutionfoundation.com.br |
 
@@ -107,7 +107,7 @@ EVOLUTION_AUTHENTICATION_API_KEY=<a mesma chave da Evolution>
 # Nome da instância que será criada na evolution por esta api (Nome do chatbot)
 CHATBOT_INSTANCE_NAME="fake-analyser-chatbot"
 
-# Chave do Google Gemini (análise da notícia)
+# Chave do Google Gemini (leitura das imagens e reserva da Groq na análise)
 GEMINI_API_KEY=<sua chave do Gemini>
 
 # Chave da Brave Search API (busca de notícias atuais), em https://api-dashboard.search.brave.com
@@ -120,12 +120,13 @@ BRAVE_SEARCH_API_KEY=<sua chave da Brave>
 # Leitura das imagens (precisam de visão; o 3.5 Flash-Lite lê imagem no plano grátis)
 # GEMINI_VISION_MODELS=gemini-3.5-flash-lite,gemini-flash-latest
 
-# Chave da Groq (plano grátis), em https://console.groq.com/keys. Reserva do Gemini:
-# se todos os modelos de um provedor falharem, a API tenta os do outro.
+# Chave da Groq (plano grátis), em https://console.groq.com/keys. Groq e Gemini são reserva
+# um do outro: se todos os modelos de um provedor falharem, a API tenta os do outro.
 GROQ_API_KEY=<sua chave da Groq>
 
-# Opcional: true chama a Groq antes do Gemini (padrão: false, Gemini primeiro)
-# GROQ_FIRST=true
+# O projeto usa true (Groq primeiro na consulta de busca e na análise).
+# Com false (padrão do código), o Gemini vem primeiro. A leitura de imagens começa sempre pelo Gemini.
+GROQ_FIRST=true
 # GROQ_MODELS=openai/gpt-oss-120b,qwen/qwen3.8-27b
 # GROQ_QUERY_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-20b
 # Só modelos de visão (os gpt-oss não leem imagens)
@@ -152,7 +153,7 @@ Rodando a API **fora** do Docker (direto no PC), use `http://localhost:8000` e `
 4. A API anexa os links das fontes citadas, tirados dos resultados reais da Brave (`services/analysis/news.py`).
 5. Depois da resposta, a IA escreve um bloco `---DADOS---` com título, categoria e confiança. Ele é removido antes de a resposta ir para o usuário e só serve para o registro no banco.
 
-"A IA" é o Gemini ou a Groq (`services/ai/genai.py` e `services/ai/groq.py`). A API tenta os modelos de um provedor e, se todos falharem, os do outro; a ordem vem do `GROQ_FIRST`. O log mostra quanto tempo cada tentativa levou.
+"A IA" é o Gemini ou a Groq (`services/ai/genai.py` e `services/ai/groq.py`). A API tenta os modelos de um provedor e, se todos falharem, os do outro; a ordem vem do `GROQ_FIRST` (no projeto: Groq primeiro). O log mostra quanto tempo cada tentativa levou.
 
 Se a Brave falhar, a análise continua só com a IA, sem a lista de fontes.
 
