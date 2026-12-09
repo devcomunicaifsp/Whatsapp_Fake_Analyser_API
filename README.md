@@ -64,6 +64,18 @@ Ajuste os nomes das pastas se os seus forem diferentes. Todos os comandos abaixo
 - **Do seu PC** (Insomnia, navegador): `http://localhost:8000` (esta API) e `http://localhost:8080` (Evolution).
 - **Entre containers** (rede `fake-analyser-net`): esta API chama a Evolution em `http://evolution-api:8080`, e a Evolution entrega o webhook em `http://fake-analyser-api:8000/messages/new-message/`. Nesse caminho vale a **porta interna** do container, e não `localhost`.
 
+## Serviços externos
+
+As contas do Gemini, da Groq e da Brave Search estão no e-mail **dev.comunicaifsp@gmail.com**.
+
+| Serviço | Uso no projeto | Acesso |
+|---|---|---|
+| Google Gemini (Google AI Studio) | IA principal: análise da notícia e leitura de imagens | https://aistudio.google.com |
+| Groq | IA de reserva do Gemini | https://console.groq.com |
+| Brave Search API | Busca de notícias na web (chave compartilhada com o bot do Instagram) | https://api-dashboard.search.brave.com |
+| Azure SQL | Banco compartilhado `FakeAnalyzerDB` (registro das notícias) | https://portal.azure.com |
+| Evolution API | Conexão com o WhatsApp (roda no Docker, sem conta) | https://docs.evolutionfoundation.com.br |
+
 ## 1. Pré-requisitos (uma vez só)
 
 1. Docker funcionando no WSL. Para não precisar de `sudo`:
